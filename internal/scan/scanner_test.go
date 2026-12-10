@@ -341,3 +341,16 @@ func TestGuessOS(t *testing.T) {
 		t.Errorf("guess from nothing: %+v", got)
 	}
 }
+
+func TestInterruptedHostsAreNotReportedAsFailed(t *testing.T) {
+	s := newScanner(t, Config{SkipDiscovery: true, Verbose: 1})
+	s.profile.ScanDelay = 5 * time.Second
+	var log strings.Builder
+	s.config.Log = &log
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	_, err := s.Run(ctx, local("127.0.0.1", "127.0.0.2"), ports.List{TCP: []int{1, 2}})
+	if err == nil || log.String() != "" {
+		t.Errorf("err %v, log %q", err, log.String())
+	}
+}

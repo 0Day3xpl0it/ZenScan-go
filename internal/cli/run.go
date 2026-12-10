@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -20,6 +21,29 @@ import (
 )
 
 const prog = "zenscan-go"
+
+// gate passes writes on until it is shut. After an interrupt the scan may still be
+// winding down, and must not write over the final message.
+type gate struct {
+	mu   sync.Mutex
+	to   io.Writer
+	shut bool
+}
+
+func (g *gate) Write(data []byte) (int, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.shut {
+		return len(data), nil
+	}
+	return g.to.Write(data)
+}
+
+func (g *gate) close() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.shut = true
+}
 
 // Run executes the command and returns its exit code: 0 for success, 1 if there was
 // nothing to scan or something could not be done, 2 for bad input, 130 if interrupted.
@@ -42,8 +66,9 @@ func Run(ctx context.Context, argv []string, stdout, stderr io.Writer) int {
 		err  error
 	}
 	done := make(chan outcome, 1)
+	out, log := &gate{to: stdout}, &gate{to: stderr}
 	go func() {
-		code, err := execute(ctx, args, argv, stdout, stderr)
+		code, err := execute(ctx, args, argv, out, log)
 		done <- outcome{code, err}
 	}()
 	select {
@@ -58,6 +83,8 @@ func Run(ctx context.Context, argv []string, stdout, stderr io.Writer) int {
 		}
 		return o.code
 	}
+	out.close()
+	log.close()
 	fmt.Fprintf(stderr, "%s: interrupted\n", prog)
 	return 130
 }

@@ -167,6 +167,9 @@ func (s *Scanner) Run(ctx context.Context, list []targets.Target, selected ports
 	each(len(list), max(s.profile.HostParallelism, 1), func(i int) {
 		target := list[i]
 		host, err := s.scanHost(ctx, target, selected)
+		if ctx.Err() != nil {
+			return // interrupted: the host did not fail, and the results are discarded
+		}
 		if err != nil {
 			s.logf("zenscan-go: could not scan %s: %v", target.IP, err)
 			host = model.NewHost(target.Display, target.IP)

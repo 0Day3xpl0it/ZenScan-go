@@ -56,6 +56,9 @@ func fakeScan(t *testing.T, scanType, flags byte, config Config, list []int) (*f
 	t.Cleanup(func() { sourceAddress = old })
 	s := newScanner(t, config)
 	s.config.ScanType = scanType
+	if config.ScanDelay != nil {
+		s.profile.ScanDelay = time.Duration(*config.ScanDelay * float64(time.Second)) // newScanner replaced the profile
+	}
 	fake := &fakeRaw{flags: flags, replies: make(chan []byte, 1000)}
 	s.openRaw = func() (rawConn, error) { return fake, nil }
 	estimate := timing.NewRTT(timing.Profiles[5])

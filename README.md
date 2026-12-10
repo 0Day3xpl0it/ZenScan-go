@@ -17,6 +17,11 @@ With Go 1.27 or later:
 
 This puts `zenscan-go` in your Go bin folder (`go env GOPATH`, then `bin`).
 
+## Releases
+
+Pushing a version tag builds programs for Windows, Linux and macOS (Intel and ARM) with SHA-256
+checksums and attaches them to a GitHub release. `./build.sh` builds the same files locally.
+
 ## Usage
 
     zenscan-go [options] targets...

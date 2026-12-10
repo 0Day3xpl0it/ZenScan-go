@@ -27,6 +27,9 @@ jobs:
         run: test -z "$(gofmt -l .)" || { gofmt -d .; exit 1; }
       - run: go vet ./...
       - run: go test -race ./...
+      - name: Build for every platform
+        if: runner.os == 'Linux'
+        run: ./build.sh "$RUNNER_TEMP/dist"
       - run: go build ./cmd/zenscan-go
       - name: Raw packet tests as root
         if: runner.os == 'Linux'

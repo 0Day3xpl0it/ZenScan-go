@@ -5,6 +5,7 @@ package testserv
 import (
 	"bytes"
 	"net"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -124,3 +125,5 @@ func listenUDP(t testing.TB) *net.UDPConn {
 	}
 	return conn
 }
+
+func itoa(n int) string { return strconv.Itoa(n) }

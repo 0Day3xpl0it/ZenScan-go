@@ -1,6 +1,9 @@
 package text
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func TestClean(t *testing.T) {
 	if got := Clean("a\x00b\x1b\r\nc\td\u0085￾e"); got != "ab\nc\tde" {
@@ -27,5 +30,15 @@ func TestDecode(t *testing.T) {
 		if got := Decode([]byte(in)); got != want {
 			t.Errorf("Decode(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestSplitLines(t *testing.T) {
+	got := SplitLines("a\nb\r\nc\rd e\n")
+	if want := []string{"a", "b", "c", "d", "e"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q", got)
+	}
+	if got := SplitLines("\n\n"); len(got) != 2 {
+		t.Errorf("got %q", got)
 	}
 }

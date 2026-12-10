@@ -93,7 +93,7 @@ func Normal(hosts []model.Host, elapsed float64, o Options) string {
 				lines = append(lines, rstrip(row+text.OneLine(p.VersionString())))
 
 				for _, s := range p.Scripts {
-					output := splitLines(s.Output)
+					output := text.SplitLines(s.Output)
 					if len(output) == 0 {
 						output = []string{""}
 					}
@@ -117,30 +117,4 @@ func Normal(hosts []model.Host, elapsed float64, o Options) string {
 
 func rstrip(value string) string {
 	return strings.TrimRightFunc(value, text.IsSpace)
-}
-
-// splitLines breaks text where Python's str.splitlines does.
-func splitLines(value string) []string {
-	var out []string
-	start := 0
-	skipLF := false
-	for i, r := range value {
-		if skipLF {
-			skipLF = false
-			if r == '\n' {
-				start = i + 1
-				continue
-			}
-		}
-		switch r {
-		case '\n', '\v', '\f', '\r', 0x1c, 0x1d, 0x1e, 0x85, 0x2028, 0x2029:
-			out = append(out, value[start:i])
-			start = i + len(string(r))
-			skipLF = r == '\r'
-		}
-	}
-	if start < len(value) {
-		out = append(out, value[start:])
-	}
-	return out
 }

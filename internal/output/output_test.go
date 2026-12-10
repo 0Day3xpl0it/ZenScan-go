@@ -5,7 +5,6 @@ import (
 	"encoding/xml"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -97,16 +96,6 @@ func TestPyFloat(t *testing.T) {
 		if got := pyFloat(value); got != want {
 			t.Errorf("pyFloat(%v) = %q, want %q", value, got, want)
 		}
-	}
-}
-
-func TestSplitLines(t *testing.T) {
-	got := splitLines("a\nb\r\nc\rd e\n")
-	if want := []string{"a", "b", "c", "d", "e"}; !reflect.DeepEqual(got, want) {
-		t.Errorf("got %q", got)
-	}
-	if got := splitLines("\n\n"); len(got) != 2 {
-		t.Errorf("got %q", got)
 	}
 }
 

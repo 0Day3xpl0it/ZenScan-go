@@ -94,3 +94,29 @@ func invalidLength(data []byte) int {
 	}
 	return n
 }
+
+// SplitLines breaks text where Python's str.splitlines does.
+func SplitLines(value string) []string {
+	var out []string
+	start := 0
+	skipLF := false
+	for i, r := range value {
+		if skipLF {
+			skipLF = false
+			if r == '\n' {
+				start = i + 1
+				continue
+			}
+		}
+		switch r {
+		case '\n', '\v', '\f', '\r', 0x1c, 0x1d, 0x1e, 0x85, 0x2028, 0x2029:
+			out = append(out, value[start:i])
+			start = i + len(string(r))
+			skipLF = r == '\r'
+		}
+	}
+	if start < len(value) {
+		out = append(out, value[start:])
+	}
+	return out
+}

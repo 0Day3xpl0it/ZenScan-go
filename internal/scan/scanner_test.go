@@ -354,3 +354,23 @@ func TestInterruptedHostsAreNotReportedAsFailed(t *testing.T) {
 		t.Errorf("err %v, log %q", err, log.String())
 	}
 }
+
+// Python's gethostbyaddr names the loopback address; Go must agree.
+func TestLookupNameOfLoopback(t *testing.T) {
+	names, err := lookupName("127.0.0.1")
+	if err != nil || len(names) == 0 || names[0] == "" {
+		t.Errorf("got %q, %v", names, err)
+	}
+}
+
+func TestUnreachableReasonUsesPythonsNumber(t *testing.T) {
+	for code, want := range map[syscall.Errno]string{10013: "host-unreach(13)", 10051: "host-unreach(10051)"} {
+		s := newScanner(t, Config{SkipDiscovery: true})
+		s.dial = func(context.Context, string, string, time.Duration) (net.Conn, error) {
+			return nil, &net.OpError{Op: "dial", Err: code}
+		}
+		if p := run(t, s, []int{80}, nil).Ports[0]; p.State != "filtered" || p.Reason != want {
+			t.Errorf("got %+v, want %s", p, want)
+		}
+	}
+}

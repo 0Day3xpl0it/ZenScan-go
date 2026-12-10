@@ -23,3 +23,5 @@ func descriptorCap(wanted int) int {
 
 // Unix reports ICMP port-unreachable on a connected UDP socket without being asked.
 func reportUnreachable(net.Conn) {}
+
+func lookupName(ip string) ([]string, error) { return net.LookupAddr(ip) }

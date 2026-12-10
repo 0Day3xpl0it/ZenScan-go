@@ -100,7 +100,7 @@ func New(config Config) (*Scanner, error) {
 		profile:    timing.Profiles[config.Timing],
 		limiter:    timing.NewLimiter(config.MaxRate),
 		dial:       dialContext,
-		lookupAddr: net.LookupAddr,
+		lookupAddr: lookupName,
 		openRaw:    openRawSocket,
 	}
 	if config.MaxRetries != nil {

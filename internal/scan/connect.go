@@ -62,7 +62,7 @@ func (s *Scanner) scanTCP(ctx context.Context, ip string, port int, estimate *ti
 		case !probe.IsTimeout(err):
 			var number syscall.Errno
 			errors.As(err, &number)
-			result.Reason = fmt.Sprintf("host-unreach(%d)", int(number))
+			result.Reason = fmt.Sprintf("host-unreach(%d)", pythonErrno(number))
 			return result, nil
 		}
 	}

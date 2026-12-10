@@ -167,6 +167,8 @@ Without `-p`, `-F` or `--top-ports`, ZenScan scans the top 100 TCP ports (24 for
 - Error messages start with `zenscan-go:`, and the `-h` text is laid out differently.
 - `-g` values above 65535 are rejected with exit code 2.
 - Certificate details come from Go's parser; a certificate it refuses to parse shows only its fingerprint.
+- On Windows, scanning `127.0.0.1` reports closed ports as `closed`, where Python reports `filtered`:
+  Go skips the 2 s connection retry on loopback addresses. Other addresses match.
 
 ## Development
 

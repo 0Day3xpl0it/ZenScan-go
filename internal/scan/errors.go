@@ -58,3 +58,13 @@ func retryLocal(ctx context.Context, operation func() error) error {
 	}
 	return operation()
 }
+
+// pythonErrno is the number Python reports for a socket error: on Windows it turns a few
+// Winsock codes into the ordinary errno, and the reports should agree.
+func pythonErrno(code syscall.Errno) int {
+	switch code {
+	case 10004, 10009, 10013, 10014, 10022, 10024:
+		return int(code) - 10000
+	}
+	return int(code)
+}

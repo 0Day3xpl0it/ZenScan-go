@@ -1,6 +1,7 @@
 package targets
 
 import (
+	"context"
 	"fmt"
 	"math/big"
 	"net"
@@ -21,8 +22,16 @@ type Target struct {
 	Display, IP string
 }
 
-// lookupHost resolves names; tests replace it.
-var lookupHost = net.LookupHost
+// lookupHost resolves names; tests replace it. net.LookupHost would give hosts-file entries
+// in file order; LookupIPAddr sorts them as the system resolver, and so Python, does.
+var lookupHost = func(name string) ([]string, error) {
+	found, err := net.DefaultResolver.LookupIPAddr(context.Background(), name)
+	addresses := make([]string, len(found))
+	for i := range found {
+		addresses[i] = found[i].String()
+	}
+	return addresses, err
+}
 
 var octetPattern = regexp.MustCompile(`^[0-9,\-]+$`)
 

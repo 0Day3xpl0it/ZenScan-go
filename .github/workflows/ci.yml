@@ -67,4 +67,4 @@ jobs:
       - run: python -m pip install "https://github.com/0Day3xpl0it/ZenScan/archive/refs/heads/main.tar.gz"
       - name: Compare with the Python version
         shell: bash
-        run: ZENSCAN_PY="$(command -v zenscan)" go test -count=1 -v ./parity
+        run: ZENSCAN_PY="$(command -v zenscan)" ZENSCAN_PYTHON="$(command -v python)" go test -count=1 -v ./parity

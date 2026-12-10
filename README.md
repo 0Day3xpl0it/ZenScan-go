@@ -19,7 +19,7 @@ comparison tests keep them in step.
 | Part | Status |
 |---|---|
 | Project layout, CI, comparison harness | done |
-| Targets, ports, services, banner patterns, timing | to do |
+| Targets, ports, services, banner patterns, timing | done, matches Python |
 | Report formats | to do |
 | Connect and UDP scans, host discovery | to do |
 | Version detection and scripts | to do |
@@ -34,9 +34,10 @@ Needs Go 1.27 or later.
     go build ./cmd/zenscan-go
     go test ./...
 
-To run the comparison tests, install the Python version and point `ZENSCAN_PY` at its command:
+To run the comparison tests, install the Python version, then point `ZENSCAN_PY` at its command
+and `ZENSCAN_PYTHON` at the interpreter it was installed into:
 
-    ZENSCAN_PY=$(which zenscan) go test ./parity
+    ZENSCAN_PY=$(which zenscan) ZENSCAN_PYTHON=$(which python) go test ./parity
 
 ## Licence
 

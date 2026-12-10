@@ -26,7 +26,7 @@ type targetCase struct {
 
 type portCase struct {
 	Spec string `json:"spec"`
-	Top  int    `json:"top"`
+	Top  *int   `json:"top"`
 	Fast bool   `json:"fast"`
 	TCP  bool   `json:"tcp"`
 	UDP  bool   `json:"udp"`
@@ -97,9 +97,9 @@ func portCases() []portCase {
 			cases = append(cases, portCase{Spec: spec, TCP: proto[0], UDP: proto[1]})
 		}
 	}
-	for _, top := range []int{0, 1, 10, 24, 25, 50, 100, 112, 113, 1000, -5, -30, -500} {
+	for _, top := range []int{0, 1, 10, 24, 25, 50, 100, 112, 113, 1000, -5, -500} {
 		for _, fast := range []bool{false, true} {
-			cases = append(cases, portCase{Top: top, Fast: fast, TCP: true, UDP: true})
+			cases = append(cases, portCase{Top: &top, Fast: fast, TCP: true, UDP: true})
 		}
 	}
 	return cases

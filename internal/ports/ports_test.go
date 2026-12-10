@@ -33,12 +33,11 @@ func TestCounts(t *testing.T) {
 		{Options{Spec: "-", TCP: true}, 65535, 0},
 		{Options{TCP: true}, 100, 0},
 		{Options{TCP: true, Fast: true}, 100, 0},
-		{Options{TCP: true, TopPorts: 1000}, 1000, 0},
+		{Options{TCP: true, TopPorts: ptr(1000)}, 1000, 0},
 		{Options{UDP: true}, 0, 24},
-		{Options{UDP: true, Fast: true, TopPorts: 500}, 0, 24},
-		{Options{UDP: true, TopPorts: 50}, 0, 50},
-		{Options{TCP: true, TopPorts: -5}, len(topTCP) - 5, 0},
-		{Options{TCP: true, TopPorts: 100000}, 65535, 0},
+		{Options{UDP: true, Fast: true, TopPorts: ptr(500)}, 0, 24},
+		{Options{UDP: true, TopPorts: ptr(50)}, 0, 50},
+		{Options{TCP: true, TopPorts: ptr(100000)}, 65535, 0},
 	} {
 		got := parse(t, c.o)
 		if len(got.TCP) != c.tcp || len(got.UDP) != c.udp {
@@ -51,6 +50,16 @@ func TestInvalid(t *testing.T) {
 	for _, spec := range []string{"0", "70000", "10-5", "abc", "1-2-3", "99999999999999999999", "_1", "1__0"} {
 		if got, err := Parse(Options{Spec: spec, TCP: true}); err == nil {
 			t.Errorf("Parse(%q) = %v, want an error", spec, got)
+		}
+	}
+}
+
+func ptr(n int) *int { return &n }
+
+func TestTopPortsBelowOne(t *testing.T) {
+	for _, n := range []int{0, -5} {
+		if _, err := Parse(Options{TCP: true, TopPorts: ptr(n)}); err == nil {
+			t.Errorf("--top-ports %d was accepted", n)
 		}
 	}
 }

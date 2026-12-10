@@ -34,7 +34,7 @@ def targets(case):
 def ports(case):
     def run():
         got = parse_port_spec(
-            case["spec"] or None, top_ports=case["top"] or None, fast_mode=case["fast"],
+            case["spec"] or None, top_ports=case["top"], fast_mode=case["fast"],
             include_tcp=case["tcp"], include_udp=case["udp"],
         )
         return [got["tcp"], got["udp"]]

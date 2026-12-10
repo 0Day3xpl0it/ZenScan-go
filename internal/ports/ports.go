@@ -13,7 +13,7 @@ const maxPort = 65535
 // Options selects the ports to scan, as -p, -F and --top-ports do.
 type Options struct {
 	Spec     string // -p value; empty when not given
-	TopPorts int    // --top-ports value; 0 when not given
+	TopPorts *int   // --top-ports value; nil when not given
 	Fast     bool   // -F
 	TCP, UDP bool   // protocols that unprefixed ports apply to
 }
@@ -43,6 +43,9 @@ func (s *set) sorted() []int {
 
 // Parse reads nmap-style port specifications.
 func Parse(o Options) (List, error) {
+	if o.TopPorts != nil && *o.TopPorts < 1 {
+		return List{}, fmt.Errorf("--top-ports needs a number of at least 1, got %d", *o.TopPorts)
+	}
 	var tcp, udp set
 	switch {
 	case o.Spec != "":
@@ -50,9 +53,9 @@ func Parse(o Options) (List, error) {
 			return List{}, err
 		}
 	default:
-		n := o.TopPorts
-		if o.Fast || n == 0 {
-			n = 100
+		n := 100
+		if !o.Fast && o.TopPorts != nil {
+			n = *o.TopPorts
 		}
 		if o.TCP {
 			count := addTop(&tcp, topTCP, n)
@@ -64,7 +67,7 @@ func Parse(o Options) (List, error) {
 		if o.UDP {
 			count := addTop(&udp, topUDP, n)
 			// Pad only for an explicit --top-ports; -F and the default stay curated
-			if o.TopPorts != 0 && !o.Fast && n > len(topUDP) {
+			if o.TopPorts != nil && !o.Fast && n > len(topUDP) {
 				pad(&udp, count, n)
 			}
 		}
@@ -72,14 +75,9 @@ func Parse(o Options) (List, error) {
 	return List{TCP: tcp.sorted(), UDP: udp.sorted()}, nil
 }
 
-// addTop adds the first n curated ports. A negative n drops that many from the end, like a
-// Python slice, so that both versions answer --top-ports the same way.
+// addTop adds the first n curated ports and returns how many ports are now selected.
 func addTop(s *set, table []entry, n int) int {
-	if n < 0 {
-		n = max(len(table)+n, 0)
-	}
-	n = min(n, len(table))
-	for _, e := range table[:n] {
+	for _, e := range table[:min(n, len(table))] {
 		s[e.port] = true
 	}
 	return len(s.sorted())

@@ -28,6 +28,19 @@ func timed(result model.Port, start time.Time) model.Port {
 	return result
 }
 
+// toItself reports a socket whose two ends are the same. Scanning this computer, the system
+// can pick the scanned port as the source port: a TCP socket then connects to itself and a
+// UDP socket receives its own probe, though nothing listens there.
+func toItself(conn net.Conn) bool {
+	switch local := conn.LocalAddr().(type) {
+	case *net.TCPAddr:
+		return local.String() == conn.RemoteAddr().String()
+	case *net.UDPAddr:
+		return local.String() == conn.RemoteAddr().String()
+	}
+	return false
+}
+
 // scanTCP is the connect scan of one port.
 func (s *Scanner) scanTCP(ctx context.Context, ip string, port int, estimate *timing.RTT) (model.Port, error) {
 	result := model.Port{Port: port, Proto: "tcp", Service: ports.Service(port, "tcp"), State: "filtered", Reason: "no-response"}
@@ -42,6 +55,10 @@ func (s *Scanner) scanTCP(ctx context.Context, ip string, port int, estimate *ti
 		var conn net.Conn
 		err = retryLocal(ctx, func() (err error) {
 			conn, err = s.dial(ctx, "tcp", address, estimate.Timeout())
+			if err == nil && toItself(conn) { // the net package retries this, but only twice
+				conn.Close()
+				return syscall.ECONNREFUSED
+			}
 			return err
 		})
 		elapsed := time.Since(start)
@@ -88,6 +105,9 @@ func (s *Scanner) scanUDP(ctx context.Context, ip string, port int, estimate *ti
 			return err
 		}
 		defer conn.Close()
+		if toItself(conn) {
+			return syscall.ECONNREFUSED
+		}
 		reportUnreachable(conn)
 		conn.SetDeadline(time.Now().Add(estimate.Timeout()))
 		if _, err := conn.Write(probe.UDPPayload(port)); err != nil {

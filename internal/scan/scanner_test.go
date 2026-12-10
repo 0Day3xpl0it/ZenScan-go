@@ -374,3 +374,38 @@ func TestUnreachableReasonUsesPythonsNumber(t *testing.T) {
 		}
 	}
 }
+
+// endsOf is a connection with chosen addresses and nothing behind it.
+type endsOf struct {
+	net.Conn
+	local, remote net.Addr
+}
+
+func (c endsOf) LocalAddr() net.Addr  { return c.local }
+func (c endsOf) RemoteAddr() net.Addr { return c.remote }
+func (c endsOf) Close() error         { return nil }
+
+func TestTCPConnectionToItselfIsNotAnOpenPort(t *testing.T) {
+	s := newScanner(t, Config{SkipDiscovery: true})
+	s.dial = func(context.Context, string, string, time.Duration) (net.Conn, error) {
+		address := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 40000}
+		return endsOf{local: address, remote: address}, nil
+	}
+	got := run(t, s, []int{40000}, nil).Ports[0]
+	if got.State != "closed" || got.Reason != "conn-refused" {
+		t.Errorf("got %s (%s)", got.State, got.Reason)
+	}
+}
+
+func TestUDPProbeToItselfIsNotAReply(t *testing.T) {
+	port := testserv.ClosedUDP(t)
+	s := newScanner(t, Config{SkipDiscovery: true})
+	s.dial = func(ctx context.Context, network, address string, timeout time.Duration) (net.Conn, error) {
+		from := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port}
+		return (&net.Dialer{Timeout: timeout, LocalAddr: from}).DialContext(ctx, network, address)
+	}
+	got := run(t, s, nil, []int{port}).Ports[0]
+	if got.State != "closed" || got.Reason != "port-unreach" {
+		t.Errorf("got %s (%s)", got.State, got.Reason)
+	}
+}

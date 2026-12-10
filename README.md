@@ -20,7 +20,7 @@ comparison tests keep them in step.
 |---|---|
 | Project layout, CI, comparison harness | done |
 | Targets, ports, services, banner patterns, timing | done, matches Python |
-| Report formats | to do |
+| Report formats (normal, JSON, XML, greppable) | done, matches Python |
 | Connect and UDP scans, host discovery | to do |
 | Version detection and scripts | to do |
 | Raw scans (Linux) | to do |

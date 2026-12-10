@@ -43,7 +43,7 @@ func port(t *testing.T) string {
 	return bin
 }
 
-func output(t *testing.T, name string, args ...string) []byte {
+func stdoutOf(t *testing.T, name string, args ...string) []byte {
 	t.Helper()
 	out, err := exec.Command(name, args...).Output()
 	if err != nil {
@@ -54,8 +54,8 @@ func output(t *testing.T, name string, args ...string) []byte {
 
 func TestVersion(t *testing.T) {
 	py, golang := reference(t), port(t)
-	want := strings.TrimSpace(string(output(t, py, "--version")))
-	got := strings.TrimSpace(string(output(t, golang, "--version")))
+	want := strings.TrimSpace(string(stdoutOf(t, py, "--version")))
+	got := strings.TrimSpace(string(stdoutOf(t, golang, "--version")))
 	if got != want {
 		t.Fatalf("zenscan-go says %q, zenscan says %q", got, want)
 	}
@@ -67,7 +67,7 @@ func TestReferenceSeesFakeServices(t *testing.T) {
 	py := reference(t)
 	web := testserv.TCP(t, "http")
 	report := filepath.Join(t.TempDir(), "py.json")
-	output(t, py, "127.0.0.1", "-Pn", "-n", "-sV", "--script", "http-title", "-p", strconv.Itoa(web), "-oJ", report)
+	stdoutOf(t, py, "127.0.0.1", "-Pn", "-n", "-sV", "--script", "http-title", "-p", strconv.Itoa(web), "-oJ", report)
 	raw, err := os.ReadFile(report)
 	if err != nil {
 		t.Fatal(err)

@@ -5,6 +5,9 @@ import (
 	"time"
 )
 
+// Version is the Python ZenScan release this port matches.
+const Version = "1.1.0"
+
 // Port is the result for one port.
 type Port struct {
 	Port      int

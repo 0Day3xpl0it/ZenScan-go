@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"testing"
+
+	"github.com/0Day3xpl0it/ZenScan-go/internal/model"
 )
 
 func TestRun(t *testing.T) {
@@ -11,8 +13,8 @@ func TestRun(t *testing.T) {
 		code int
 		out  string
 	}{
-		{[]string{"--version"}, 0, "ZenScan " + version + "\n"},
-		{[]string{"-V"}, 0, "ZenScan " + version + "\n"},
+		{[]string{"--version"}, 0, "ZenScan " + model.Version + "\n"},
+		{[]string{"-V"}, 0, "ZenScan " + model.Version + "\n"},
 		{[]string{"127.0.0.1"}, 2, ""},
 	} {
 		var stdout, stderr bytes.Buffer

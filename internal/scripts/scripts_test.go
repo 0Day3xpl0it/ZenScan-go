@@ -2,6 +2,7 @@ package scripts
 
 import (
 	"context"
+	"net"
 	"reflect"
 	"strings"
 	"testing"
@@ -83,5 +84,36 @@ func TestResolve(t *testing.T) {
 	}
 	if _, err := Resolve("nope", false); err == nil || !strings.Contains(err.Error(), "Unknown script 'nope'") {
 		t.Errorf("got %v", err)
+	}
+}
+
+func TestHTTPReplyArrivingInPieces(t *testing.T) {
+	for _, c := range []struct{ script, want string }{
+		{"http-title", "Title: Split Page"},
+		{"http-headers", "Server: slow/1.0"},
+	} {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer listener.Close()
+		go func() {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			conn.Read(make([]byte, 4096))
+			for _, piece := range []string{"HTTP/1.1 200 OK\r\n", "Server: slow/1.0\r\n\r\n", "<title>Split ", "Page</title>"} {
+				if _, err := conn.Write([]byte(piece)); err != nil {
+					return
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+		}()
+		port := listener.Addr().(*net.TCPAddr).Port
+		if got := Run(context.Background(), c.script, target(port, "http")); got != c.want {
+			t.Errorf("%s = %q, want %q", c.script, got, c.want)
+		}
 	}
 }

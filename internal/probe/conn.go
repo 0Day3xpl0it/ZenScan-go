@@ -46,6 +46,29 @@ func Read(conn net.Conn, size int, timeout time.Duration) ([]byte, error) {
 	return nil, err
 }
 
+// ReadUntil reads a reply that may arrive in pieces: until done reports that enough is
+// there, the peer closes, size bytes have come or the timeout ends. Only a reply of which
+// nothing arrived is an error.
+func ReadUntil(conn net.Conn, size int, timeout time.Duration, done func([]byte) bool) ([]byte, error) {
+	conn.SetReadDeadline(time.Now().Add(timeout))
+	buffer := make([]byte, size)
+	total := 0
+	for total < size {
+		n, err := conn.Read(buffer[total:])
+		total += n
+		if n > 0 && done(buffer[:total]) {
+			break
+		}
+		if err != nil {
+			if total == 0 && !errors.Is(err, io.EOF) {
+				return nil, err
+			}
+			break
+		}
+	}
+	return buffer[:total], nil
+}
+
 // Write sends data within the timeout.
 func Write(conn net.Conn, data []byte, timeout time.Duration) error {
 	conn.SetWriteDeadline(time.Now().Add(timeout))

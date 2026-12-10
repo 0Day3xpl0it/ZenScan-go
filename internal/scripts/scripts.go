@@ -119,8 +119,9 @@ func (t Target) connect(ctx context.Context) (net.Conn, error) {
 	return probe.Dial(ctx, t.IP, t.Port.Port, t.Timeout)
 }
 
-// web sends one HTTP request, over TLS where the port calls for it, and reads the reply.
-func web(ctx context.Context, t Target, method string, size int) ([]byte, bool) {
+// web sends one HTTP request, over TLS where the port calls for it, and reads the reply
+// until end appears in it, in any letter case.
+func web(ctx context.Context, t Target, method string, size int, end string) ([]byte, bool) {
 	var conn net.Conn
 	var err error
 	if t.Port.TLS || slices.Contains([]int{443, 8443, 9443}, t.Port.Port) {
@@ -136,7 +137,9 @@ func web(ctx context.Context, t Target, method string, size int) ([]byte, bool) 
 	if probe.Write(conn, []byte(request), t.Timeout) != nil {
 		return nil, false
 	}
-	response, err := probe.Read(conn, size, t.Timeout)
+	response, err := probe.ReadUntil(conn, size, t.Timeout, func(data []byte) bool {
+		return bytes.Contains(bytes.ToLower(data), []byte(end))
+	})
 	return response, err == nil
 }
 
@@ -150,7 +153,7 @@ func httpTitle(ctx context.Context, t Target) string {
 	if !slices.Contains(webServices, t.Port.Service) && !slices.Contains([]int{80, 443, 8000, 8080, 8443}, t.Port.Port) {
 		return ""
 	}
-	response, ok := web(ctx, t, "GET", 16384)
+	response, ok := web(ctx, t, "GET", 16384, "</title>")
 	if !ok {
 		return ""
 	}
@@ -177,7 +180,7 @@ func httpHeaders(ctx context.Context, t Target) string {
 	if !slices.Contains(webServices, t.Port.Service) {
 		return ""
 	}
-	response, ok := web(ctx, t, "HEAD", 4096)
+	response, ok := web(ctx, t, "HEAD", 4096, "\r\n\r\n")
 	if !ok {
 		return ""
 	}

@@ -65,6 +65,7 @@ type Scanner struct {
 	useRaw  bool
 
 	sockets chan struct{} // the connection budget shared by all hosts
+	workers chan struct{} // the probes in flight, all hosts together
 
 	pacingMu sync.Mutex
 	pacing   map[string]*pacer
@@ -145,6 +146,7 @@ func dialContext(ctx context.Context, network, address string, timeout time.Dura
 
 func (s *Scanner) reset() {
 	s.sockets = make(chan struct{}, max(s.profile.Concurrency, 1))
+	s.workers = make(chan struct{}, max(s.profile.Concurrency, 1))
 	s.dnsSlots = make(chan struct{}, dnsWorkers)
 	s.pacing = map[string]*pacer{}
 }
@@ -164,21 +166,51 @@ func (s *Scanner) Run(ctx context.Context, list []targets.Target, selected ports
 	}
 	s.reset()
 	results := make([]model.Host, len(list))
+	found := make([]*timing.RTT, len(list)) // set for hosts that are up and still to be scanned
 	var done atomic.Int64
-	each(len(list), max(s.profile.HostParallelism, 1), func(i int) {
-		target := list[i]
-		host, err := s.scanHost(ctx, target, selected)
-		if ctx.Err() != nil {
-			return // interrupted: the host did not fail, and the results are discarded
-		}
-		if err != nil {
-			s.logf("zenscan-go: could not scan %s: %v", target.IP, err)
-			host = model.NewHost(target.Display, target.IP)
-			host.Status, host.StatusReason, host.End = "error", err.Error(), time.Now()
-		}
+	finish := func(i int, host model.Host) {
 		results[i] = host
 		if n := done.Add(1); s.config.Verbose > 0 {
-			s.logf("[%d/%d] %s %s", n, len(list), target.IP, host.Status)
+			s.logf("[%d/%d] %s %s", n, len(list), list[i].IP, host.Status)
+		}
+	}
+	fail := func(i int, err error) {
+		s.logf("zenscan-go: could not scan %s: %v", list[i].IP, err)
+		host := model.NewHost(list[i].Display, list[i].IP)
+		host.Status, host.StatusReason, host.End = "error", err.Error(), time.Now()
+		finish(i, host)
+	}
+
+	// Every address is looked at first, many at once, so the silent ones cost one timeout
+	// together instead of one each per round of hosts
+	width := max(s.profile.HostParallelism, 1)
+	if s.profile.ScanDelay <= 0 {
+		width = max(width, s.profile.Concurrency)
+	}
+	each(len(list), width, func(i int) {
+		host, estimate, err := s.findHost(ctx, list[i])
+		switch {
+		case ctx.Err() != nil: // interrupted: the host did not fail, and the results are discarded
+		case err != nil:
+			fail(i, err)
+		case host.Status != "up" || s.config.PingOnly:
+			host.End = time.Now()
+			finish(i, host)
+		default:
+			results[i], found[i] = host, estimate
+		}
+	})
+	each(len(list), max(s.profile.HostParallelism, 1), func(i int) {
+		if found[i] == nil || ctx.Err() != nil {
+			return
+		}
+		host, err := s.scanFound(ctx, results[i], found[i], selected)
+		switch {
+		case ctx.Err() != nil:
+		case err != nil:
+			fail(i, err)
+		default:
+			finish(i, host)
 		}
 	})
 	return results, ctx.Err()
@@ -204,11 +236,13 @@ func each(n, limit int, work func(i int)) {
 	group.Wait()
 }
 
-// scanPorts probes each port and stops at the first local failure.
+// scanPorts probes each port and stops at the first local failure. Without a scan delay the
+// probes of all hosts share one limit, so a few hosts, or one slow host at the end, can use
+// the whole budget and thousands of idle goroutines are never started.
 func (s *Scanner) scanPorts(list []int, one func(port int) (model.Port, error)) ([]model.Port, error) {
 	results := make([]model.Port, len(list))
 	var failed atomic.Pointer[error]
-	each(len(list), s.profile.Concurrency, func(i int) {
+	probe := func(i int) {
 		if failed.Load() != nil {
 			return
 		}
@@ -218,7 +252,26 @@ func (s *Scanner) scanPorts(list []int, one func(port int) (model.Port, error)) 
 			return
 		}
 		results[i] = result
-	})
+	}
+	if s.profile.ScanDelay > 0 {
+		// Paced hosts wait on their own clocks: holding shared slots would starve the others
+		each(len(list), s.profile.Concurrency, probe)
+	} else {
+		var group sync.WaitGroup
+		for i := range list {
+			if failed.Load() != nil {
+				break
+			}
+			s.workers <- struct{}{}
+			group.Add(1)
+			go func() {
+				defer group.Done()
+				defer func() { <-s.workers }()
+				probe(i)
+			}()
+		}
+		group.Wait()
+	}
 	if err := failed.Load(); err != nil {
 		return nil, *err
 	}
@@ -233,14 +286,15 @@ func (s *Scanner) order(list []int) []int {
 	return list
 }
 
-func (s *Scanner) scanHost(ctx context.Context, target targets.Target, selected ports.List) (model.Host, error) {
+// findHost finds out whether a host is up and what it is called.
+func (s *Scanner) findHost(ctx context.Context, target targets.Target) (model.Host, *timing.RTT, error) {
 	host := model.NewHost(target.Display, target.IP)
 	ip := target.IP
 	estimate := timing.NewRTT(s.profile)
 
 	found, err := s.discover(ctx, ip, s.profile.InitialTimeout)
 	if err != nil {
-		return host, err
+		return host, nil, err
 	}
 	host.Status, host.StatusReason = "down", found.reason
 	if found.up {
@@ -257,11 +311,13 @@ func (s *Scanner) scanHost(ctx context.Context, target targets.Target, selected 
 	} else if found.up {
 		host.Hostname = s.reverseDNS(ctx, ip)
 	}
-	if !found.up || s.config.PingOnly {
-		host.End = time.Now()
-		return host, nil
-	}
+	return host, estimate, nil
+}
 
+// scanFound scans the ports of a host that is up.
+func (s *Scanner) scanFound(ctx context.Context, host model.Host, estimate *timing.RTT, selected ports.List) (model.Host, error) {
+	ip := host.IP
+	var err error
 	var results []model.Port
 	if tcp := s.order(selected.TCP); len(tcp) > 0 {
 		useRaw := s.useRaw

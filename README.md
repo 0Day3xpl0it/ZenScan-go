@@ -15,7 +15,8 @@ With Go 1.27 or later:
 
     go install github.com/0Day3xpl0it/ZenScan-go/cmd/zenscan-go@latest
 
-This puts `zenscan-go` in your Go bin folder (`go env GOPATH`, then `bin`).
+This puts `zenscan-go` in your Go bin folder (`go env GOPATH`, then `bin`). For the smallest
+program, add `-trimpath -ldflags="-s -w"` after `go install`; the release builds are made that way.
 
 ## Releases
 

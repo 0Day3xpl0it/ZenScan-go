@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -40,6 +41,10 @@ func toItself(conn net.Conn) bool {
 	}
 	return false
 }
+
+// datagrams holds the buffers replies are read into: a datagram can be 64 KiB, and every
+// probe in flight needs one.
+var datagrams = sync.Pool{New: func() any { b := make([]byte, 65536); return &b }}
 
 // scanTCP is the connect scan of one port.
 func (s *Scanner) scanTCP(ctx context.Context, ip string, port int, estimate *timing.RTT) (model.Port, error) {
@@ -115,9 +120,10 @@ func (s *Scanner) scanUDP(ctx context.Context, ip string, port int, estimate *ti
 		if _, err := conn.Write(probe.UDPPayload(port)); err != nil {
 			return err
 		}
-		buffer := make([]byte, 65536)
-		n, err := conn.Read(buffer)
-		data = buffer[:n]
+		buffer := datagrams.Get().(*[]byte)
+		defer datagrams.Put(buffer)
+		n, err := conn.Read(*buffer)
+		data = append(data[:0], (*buffer)[:min(n, 256)]...) // only the start is reported
 		return err
 	})
 

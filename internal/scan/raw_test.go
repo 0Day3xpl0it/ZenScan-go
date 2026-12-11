@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,15 +18,33 @@ import (
 )
 
 // fakeRaw answers every probe at once with the given TCP flags.
+type fakeReply struct {
+	data []byte
+	from netip.Addr
+}
+
 type fakeRaw struct {
 	flags              byte
-	replies            chan []byte
+	replies            chan fakeReply
+	dropFirst          bool // lose the first probe sent to each port
+	mu                 sync.Mutex
+	seen               map[string]bool
 	sent, read         atomic.Int64
 	readBeforeLastSend atomic.Int64
 }
 
 func (f *fakeRaw) Send(segment []byte, to netip.Addr) error {
 	f.sent.Add(1)
+	if f.dropFirst {
+		key := to.String() + string(segment[2:4])
+		f.mu.Lock()
+		first := !f.seen[key]
+		f.seen[key] = true
+		f.mu.Unlock()
+		if first {
+			return nil
+		}
+	}
 	f.readBeforeLastSend.Store(f.read.Load())
 	reply := make([]byte, 40)
 	reply[0], reply[8] = 0x45, 64
@@ -33,7 +52,7 @@ func (f *fakeRaw) Send(segment []byte, to netip.Addr) error {
 	copy(reply[22:], segment[0:2])
 	reply[33] = f.flags
 	binary.BigEndian.PutUint16(reply[34:], 1024)
-	f.replies <- reply
+	f.replies <- fakeReply{reply, to}
 	return nil
 }
 
@@ -41,7 +60,7 @@ func (f *fakeRaw) Receive(buffer []byte, deadline time.Time) (int, netip.Addr, e
 	select {
 	case reply := <-f.replies:
 		f.read.Add(1)
-		return copy(buffer, reply), netip.MustParseAddr("127.0.0.1"), nil
+		return copy(buffer, reply.data), reply.from, nil
 	case <-time.After(time.Until(deadline)):
 		return 0, netip.Addr{}, os.ErrDeadlineExceeded
 	}
@@ -59,8 +78,9 @@ func fakeScan(t *testing.T, scanType, flags byte, config Config, list []int) (*f
 	if config.ScanDelay != nil {
 		s.profile.ScanDelay = time.Duration(*config.ScanDelay * float64(time.Second)) // newScanner replaced the profile
 	}
-	fake := &fakeRaw{flags: flags, replies: make(chan []byte, 1000)}
+	fake := &fakeRaw{flags: flags, replies: make(chan fakeReply, 1000), seen: map[string]bool{}}
 	s.openRaw = func() (rawConn, error) { return fake, nil }
+	t.Cleanup(s.closeRaw)
 	estimate := timing.NewRTT(timing.Profiles[5])
 	results, err := s.scanRaw(context.Background(), "127.0.0.1", list, estimate)
 	if err != nil {
@@ -144,5 +164,64 @@ func TestRealRawScanOfManyPorts(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestRawLostProbeIsSentAgain(t *testing.T) {
+	old := sourceAddress
+	sourceAddress = func(netip.Addr) (netip.Addr, error) { return netip.MustParseAddr("127.0.0.1"), nil }
+	defer func() { sourceAddress = old }()
+	for _, c := range []struct {
+		retries int
+		want    string
+	}{{1, "open"}, {0, "filtered"}} {
+		s := newScanner(t, Config{MaxRetries: &c.retries})
+		s.config.ScanType = 'S'
+		s.profile.MaxRetries = c.retries
+		fake := &fakeRaw{flags: packet.SYN | packet.ACK, replies: make(chan fakeReply, 1000), dropFirst: true, seen: map[string]bool{}}
+		s.openRaw = func() (rawConn, error) { return fake, nil }
+		defer s.closeRaw()
+		results, err := s.scanRaw(context.Background(), "127.0.0.1", []int{22, 80}, timing.NewRTT(timing.Profiles[5]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range results {
+			if r.State != c.want {
+				t.Errorf("%d retries: port %d is %s, want %s", c.retries, r.Port, r.State, c.want)
+			}
+		}
+	}
+}
+
+func TestRawHostsShareOneSocket(t *testing.T) {
+	old := sourceAddress
+	sourceAddress = func(netip.Addr) (netip.Addr, error) { return netip.MustParseAddr("127.0.0.1"), nil }
+	defer func() { sourceAddress = old }()
+	s := newScanner(t, Config{})
+	s.config.ScanType = 'S'
+	fake := &fakeRaw{flags: packet.SYN | packet.ACK, replies: make(chan fakeReply, 1000), seen: map[string]bool{}}
+	var opened atomic.Int64
+	s.openRaw = func() (rawConn, error) { opened.Add(1); return fake, nil }
+	defer s.closeRaw()
+
+	var group sync.WaitGroup
+	for _, ip := range []string{"127.0.0.1", "127.0.0.2", "127.0.0.3"} {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			results, err := s.scanRaw(context.Background(), ip, []int{22, 80, 443}, timing.NewRTT(timing.Profiles[5]))
+			if err != nil {
+				t.Error(err)
+			}
+			for _, r := range results {
+				if r.State != "open" {
+					t.Errorf("%s port %d is %s", ip, r.Port, r.State)
+				}
+			}
+		}()
+	}
+	group.Wait()
+	if opened.Load() != 1 {
+		t.Errorf("the raw socket was opened %d times", opened.Load())
 	}
 }

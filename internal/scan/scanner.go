@@ -70,6 +70,9 @@ type Scanner struct {
 	pacingMu sync.Mutex
 	pacing   map[string]*pacer
 
+	rawMu sync.Mutex
+	raw   *rawMux // the raw socket shared by every raw scan, once one has started
+
 	dnsSlots    chan struct{}
 	dnsFinished atomic.Int64
 
@@ -165,6 +168,7 @@ func (s *Scanner) Run(ctx context.Context, list []targets.Target, selected ports
 		rand.Shuffle(len(list), func(i, j int) { list[i], list[j] = list[j], list[i] })
 	}
 	s.reset()
+	defer s.closeRaw()
 	results := make([]model.Host, len(list))
 	found := make([]*timing.RTT, len(list)) // set for hosts that are up and still to be scanned
 	var done atomic.Int64

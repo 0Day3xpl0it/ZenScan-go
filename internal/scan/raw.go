@@ -5,7 +5,9 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/0Day3xpl0it/ZenScan-go/internal/model"
@@ -137,7 +139,92 @@ func (r *rawScan) answered() int {
 	return len(r.results)
 }
 
-// scanRaw runs the SYN, FIN, NULL, Xmas, ACK and Window scans (IPv4, privileged).
+// rawMux is the one raw socket, and the one reader of it, that every raw scan shares. The
+// replies of all hosts arrive on the same socket, and each goes to the scan of its sender.
+type rawMux struct {
+	conn rawConn
+
+	mu    sync.Mutex
+	scans map[netip.Addr][]*rawScan
+
+	stop    chan struct{}
+	stopped chan struct{}
+	failed  atomic.Pointer[error]
+}
+
+// rawSocket returns the shared socket, opening it and starting its reader on first use.
+func (s *Scanner) rawSocket() (*rawMux, error) {
+	s.rawMu.Lock()
+	defer s.rawMu.Unlock()
+	if s.raw != nil {
+		return s.raw, nil
+	}
+	conn, err := s.openRaw()
+	if err != nil {
+		return nil, err
+	}
+	m := &rawMux{conn: conn, scans: map[netip.Addr][]*rawScan{}, stop: make(chan struct{}), stopped: make(chan struct{})}
+	go m.read()
+	s.raw = m
+	return m, nil
+}
+
+// closeRaw stops the reader and closes the socket.
+func (s *Scanner) closeRaw() {
+	s.rawMu.Lock()
+	m := s.raw
+	s.raw = nil
+	s.rawMu.Unlock()
+	if m != nil {
+		close(m.stop)
+		<-m.stopped
+		m.conn.Close()
+	}
+}
+
+func (m *rawMux) read() {
+	defer close(m.stopped)
+	buffer := make([]byte, 4096)
+	for {
+		select {
+		case <-m.stop:
+			return
+		default:
+		}
+		n, from, err := m.conn.Receive(buffer, time.Now().Add(50*time.Millisecond))
+		if err != nil {
+			if probe.IsTimeout(err) {
+				continue
+			}
+			m.failed.Store(&err)
+			return
+		}
+		m.mu.Lock()
+		scans := m.scans[from]
+		m.mu.Unlock()
+		for _, scan := range scans {
+			scan.handle(buffer[:n], from)
+		}
+	}
+}
+
+func (m *rawMux) add(scan *rawScan) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.scans[scan.target] = append(m.scans[scan.target], scan)
+}
+
+func (m *rawMux) remove(scan *rawScan) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.scans[scan.target] = slices.DeleteFunc(m.scans[scan.target], func(other *rawScan) bool { return other == scan })
+	if len(m.scans[scan.target]) == 0 {
+		delete(m.scans, scan.target)
+	}
+}
+
+// scanRaw runs the SYN, FIN, NULL, Xmas, ACK and Window scans (IPv4, privileged). Probes that
+// get no answer are sent again, as many times as the timing template allows.
 func (s *Scanner) scanRaw(ctx context.Context, ip string, list []int, estimate *timing.RTT) ([]model.Port, error) {
 	target, err := netip.ParseAddr(ip)
 	if err != nil {
@@ -147,96 +234,81 @@ func (s *Scanner) scanRaw(ctx context.Context, ip string, list []int, estimate *
 	if err != nil {
 		return nil, err
 	}
-	conn, err := s.openRaw()
+	mux, err := s.rawSocket()
 	if err != nil {
 		return nil, err
 	}
-	defer conn.Close()
 
 	scan := &rawScan{scanType: s.config.ScanType, target: target, sent: map[uint16]sentProbe{}, results: map[int]model.Port{}}
-	wanted := map[int]bool{}
-	for _, port := range list {
-		wanted[port] = true
-	}
-
-	// Replies are read while probes are still going out, or the buffer overflows
-	stop := make(chan struct{})
-	done := make(chan error, 1)
-	go func() {
-		buffer := make([]byte, 4096)
-		for scan.answered() < len(wanted) {
-			select {
-			case <-stop:
-				done <- nil
-				return
-			default:
-			}
-			n, from, err := conn.Receive(buffer, time.Now().Add(50*time.Millisecond))
-			if err != nil {
-				if probe.IsTimeout(err) {
-					continue
-				}
-				done <- err
-				return
-			}
-			scan.handle(buffer[:n], from)
-		}
-		done <- nil
-	}()
-	var readError error
-	finished := false
-	finish := func() {
-		if !finished {
-			finished = true
-			close(stop)
-			readError = <-done
-		}
-	}
-	defer finish()
+	mux.add(scan)
+	defer mux.remove(scan)
 
 	base := s.config.SourcePort
 	if base == 0 {
 		base = 40000 + rand.IntN(20001)
 	}
-	for index, port := range list {
-		ourPort := s.config.SourcePort
-		if ourPort == 0 {
-			ourPort = base + index%5000
+	// send probes the ports given; the replies are read meanwhile by the shared reader
+	send := func(batch []int, offset func(port int) int) error {
+		for _, port := range batch {
+			ourPort := s.config.SourcePort
+			if ourPort == 0 {
+				ourPort = base + offset(port)%5000
+			}
+			segment, err := packet.TCPSegment(source, target, uint16(ourPort), uint16(port), rawFlags[s.config.ScanType], 1+rand.Uint32N(0xffffffff))
+			if err != nil {
+				return err
+			}
+			release, err := s.slot(ctx, ip)
+			if err != nil {
+				return err
+			}
+			scan.mu.Lock()
+			scan.sent[uint16(port)] = sentProbe{uint16(ourPort), time.Now()}
+			scan.mu.Unlock()
+			err = retryLocal(ctx, func() error { return mux.conn.Send(segment, target) })
+			release()
+			if err != nil {
+				return err
+			}
 		}
-		segment, err := packet.TCPSegment(source, target, uint16(ourPort), uint16(port), rawFlags[s.config.ScanType], 1+rand.Uint32N(0xffffffff))
-		if err != nil {
-			return nil, err
-		}
-		release, err := s.slot(ctx, ip)
-		if err != nil {
-			return nil, err
-		}
-		scan.mu.Lock()
-		scan.sent[uint16(port)] = sentProbe{uint16(ourPort), time.Now()}
-		scan.mu.Unlock()
-		err = retryLocal(ctx, func() error { return conn.Send(segment, target) })
-		release()
-		if err != nil {
-			return nil, err
-		}
+		return nil
 	}
+	index := make(map[int]int, len(list))
+	for i, port := range list {
+		index[port] = i
+	}
+	position := func(port int) int { return index[port] }
 
-	deadline := time.Now().Add(max(estimate.Timeout(), time.Second))
-	for scan.answered() < len(wanted) && time.Now().Before(deadline) {
-		if err := sleep(ctx, 20*time.Millisecond); err != nil {
+	batch := list
+	for attempt := 0; ; attempt++ {
+		if err := send(batch, position); err != nil {
 			return nil, err
 		}
+		deadline := time.Now().Add(max(estimate.Timeout(), time.Second))
+		for scan.answered() < len(list) && time.Now().Before(deadline) {
+			if err := mux.failed.Load(); err != nil {
+				return nil, *err
+			}
+			if err := sleep(ctx, 20*time.Millisecond); err != nil {
+				return nil, err
+			}
+		}
+		if scan.answered() >= len(list) || attempt >= s.profile.MaxRetries {
+			break
+		}
+		batch = scan.unanswered(list)
 	}
-	finish()
-	if readError != nil {
-		return nil, readError
+	if err := mux.failed.Load(); err != nil {
+		return nil, *err
 	}
 
 	silent := "filtered"
 	if t := s.config.ScanType; t == 'F' || t == 'N' || t == 'X' {
 		silent = "open|filtered"
 	}
-	results := make([]model.Port, 0, len(wanted))
+	results := make([]model.Port, 0, len(list))
+	scan.mu.Lock()
+	defer scan.mu.Unlock()
 	for _, port := range list {
 		result, ok := scan.results[port]
 		if !ok {
@@ -245,4 +317,17 @@ func (s *Scanner) scanRaw(ctx context.Context, ip string, list []int, estimate *
 		results = append(results, result)
 	}
 	return results, nil
+}
+
+// unanswered lists the ports with no reply yet.
+func (r *rawScan) unanswered(list []int) []int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []int
+	for _, port := range list {
+		if _, ok := r.results[port]; !ok {
+			out = append(out, port)
+		}
+	}
+	return out
 }

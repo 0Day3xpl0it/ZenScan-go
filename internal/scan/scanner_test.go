@@ -409,3 +409,28 @@ func TestUDPProbeToItselfIsNotAReply(t *testing.T) {
 		t.Errorf("got %s (%s)", got.State, got.Reason)
 	}
 }
+
+func TestDelayedRefusalsDoNotChangeTheEstimate(t *testing.T) {
+	was := refusalIsDelayed
+	defer func() { refusalIsDelayed = was }()
+
+	for _, delayed := range []bool{true, false} {
+		refusalIsDelayed = delayed
+		s := newScanner(t, Config{})
+		s.dial = func(ctx context.Context, network, address string, timeout time.Duration) (net.Conn, error) {
+			time.Sleep(60 * time.Millisecond)
+			return nil, syscall.ECONNREFUSED
+		}
+		s.profile.MinTimeout = 100 * time.Millisecond
+		estimate := timing.NewRTT(s.profile)
+		result, err := s.scanTCP(context.Background(), "127.0.0.1", 9, estimate)
+		if err != nil || result.State != "closed" {
+			t.Fatalf("delayed=%v: %v, %v", delayed, result.State, err)
+		}
+		// With no sample the timeout is the profile's initial one (4 s here); one sample
+		// of 60 ms brings it down to the profile's minimum or less.
+		if learned := estimate.Timeout() != s.profile.InitialTimeout; learned == delayed {
+			t.Fatalf("delayed=%v but the estimate learned from the refusal: %v", delayed, learned)
+		}
+	}
+}

@@ -53,8 +53,9 @@ var (
 	isICMPCapable = icmpCapable
 )
 
-// Windows retries a refused connect for about 2 s before reporting it.
-var refusalIsDelayed = runtime.GOOS == "windows"
+// Windows retries a refused connect for about 2 s before reporting it, unless the retries
+// can be switched off (dial_windows.go).
+var refusalIsDelayed = delayedRefusals()
 
 // Scanner discovers hosts and scans their ports.
 type Scanner struct {
@@ -139,7 +140,7 @@ func New(config Config) (*Scanner, error) {
 }
 
 func dialContext(ctx context.Context, network, address string, timeout time.Duration) (net.Conn, error) {
-	return (&net.Dialer{Timeout: timeout}).DialContext(ctx, network, address)
+	return (&net.Dialer{Timeout: timeout, Control: dialControl}).DialContext(ctx, network, address)
 }
 
 func (s *Scanner) reset() {

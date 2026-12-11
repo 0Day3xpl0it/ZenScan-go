@@ -71,7 +71,9 @@ func (s *Scanner) scanTCP(ctx context.Context, ip string, port int, estimate *ti
 			result.State, result.Reason = "open", "syn-ack"
 			return timed(result, start), nil
 		case isRefused(err):
-			estimate.Update(elapsed)
+			if !refusalIsDelayed { // otherwise the time is the system retrying, not the network
+				estimate.Update(elapsed)
+			}
 			result.State, result.Reason = "closed", "conn-refused"
 			return timed(result, start), nil
 		case isLocal(err) || ctx.Err() != nil:

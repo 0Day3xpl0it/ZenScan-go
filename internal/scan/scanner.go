@@ -239,7 +239,7 @@ func each(n, limit int, work func(i int)) {
 // scanPorts probes each port and stops at the first local failure. Without a scan delay the
 // probes of all hosts share one limit, so a few hosts, or one slow host at the end, can use
 // the whole budget and thousands of idle goroutines are never started.
-func (s *Scanner) scanPorts(list []int, one func(port int) (model.Port, error)) ([]model.Port, error) {
+func (s *Scanner) scanPorts(list []int, found func(*model.Port), one func(port int) (model.Port, error)) ([]model.Port, error) {
 	results := make([]model.Port, len(list))
 	var failed atomic.Pointer[error]
 	probe := func(i int) {
@@ -252,6 +252,9 @@ func (s *Scanner) scanPorts(list []int, one func(port int) (model.Port, error)) 
 			return
 		}
 		results[i] = result
+		if found != nil {
+			found(&results[i])
+		}
 	}
 	if s.profile.ScanDelay > 0 {
 		// Paced hosts wait on their own clocks: holding shared slots would starve the others
@@ -319,6 +322,21 @@ func (s *Scanner) scanFound(ctx context.Context, host model.Host, estimate *timi
 	ip := host.IP
 	var err error
 	var results []model.Port
+
+	// Version detection and scripts start on a port as soon as it is found open, while
+	// the rest of the ports are still being probed
+	var inspections sync.WaitGroup
+	defer inspections.Wait()
+	inspect := func(port *model.Port) {
+		if port.Proto == "tcp" && port.State == "open" && (s.config.ServiceVersion || len(s.config.Scripts) > 0) {
+			inspections.Add(1)
+			go func() {
+				defer inspections.Done()
+				s.inspect(ctx, ip, host.Hostname, port)
+			}()
+		}
+	}
+
 	if tcp := s.order(selected.TCP); len(tcp) > 0 {
 		useRaw := s.useRaw
 		if useRaw && !isIPv4(ip) {
@@ -331,23 +349,27 @@ func (s *Scanner) scanFound(ctx context.Context, host model.Host, estimate *timi
 		var found []model.Port
 		if useRaw {
 			found, err = s.scanRaw(ctx, ip, tcp, estimate)
+			for i := range found {
+				inspect(&found[i])
+			}
 		} else {
-			found, err = s.scanPorts(tcp, func(port int) (model.Port, error) { return s.scanTCP(ctx, ip, port, estimate) })
+			found, err = s.scanPorts(tcp, inspect, func(port int) (model.Port, error) { return s.scanTCP(ctx, ip, port, estimate) })
 		}
 		if err != nil {
 			return host, err
 		}
+		// The inspections write into found, so they finish before it is copied
+		inspections.Wait()
 		results = append(results, found...)
 	}
 	if udp := s.order(selected.UDP); len(udp) > 0 {
-		found, err := s.scanPorts(udp, func(port int) (model.Port, error) { return s.scanUDP(ctx, ip, port, estimate) })
+		found, err := s.scanPorts(udp, nil, func(port int) (model.Port, error) { return s.scanUDP(ctx, ip, port, estimate) })
 		if err != nil {
 			return host, err
 		}
 		results = append(results, found...)
 	}
 
-	s.inspect(ctx, ip, host.Hostname, results)
 	if s.config.OSDetect {
 		host.OSGuesses = guessOS(results)
 	}
@@ -362,14 +384,8 @@ func (s *Scanner) scanFound(ctx context.Context, host model.Host, estimate *timi
 	return host, nil
 }
 
-// inspect runs version detection and scripts on the open TCP ports.
-func (s *Scanner) inspect(ctx context.Context, ip, hostname string, results []model.Port) {
-	var open []*model.Port
-	for i := range results {
-		if results[i].Proto == "tcp" && results[i].State == "open" {
-			open = append(open, &results[i])
-		}
-	}
+// inspect runs version detection, then the scripts, on one open TCP port.
+func (s *Scanner) inspect(ctx context.Context, ip, hostname string, port *model.Port) {
 	timeout := max(s.profile.InitialTimeout, 1500*time.Millisecond)
 	withSocket := func(work func()) {
 		select {
@@ -381,27 +397,30 @@ func (s *Scanner) inspect(ctx context.Context, ip, hostname string, results []mo
 		work()
 	}
 	if s.config.ServiceVersion {
-		each(len(open), s.profile.Concurrency, func(i int) {
-			port := open[i]
-			withSocket(func() {
-				info := probe.Service(ctx, ip, port.Port, hostname, timeout, port.Service)
-				port.Service, port.Product, port.Version = info.Service, info.Product, info.Version
-				port.ExtraInfo, port.Banner, port.TLS = info.ExtraInfo, info.Banner, info.TLS
-			})
+		withSocket(func() {
+			info := probe.Service(ctx, ip, port.Port, hostname, timeout, port.Service)
+			port.Service, port.Product, port.Version = info.Service, info.Product, info.Version
+			port.ExtraInfo, port.Banner, port.TLS = info.ExtraInfo, info.Banner, info.TLS
 		})
 	}
-	if len(s.config.Scripts) > 0 {
-		each(len(open), s.profile.Concurrency, func(i int) {
-			port := open[i]
-			for _, name := range s.config.Scripts {
-				withSocket(func() {
-					subject := scripts.Target{IP: ip, Hostname: hostname, Port: *port, Timeout: timeout}
-					if output := scripts.Run(ctx, name, subject); output != "" {
-						port.Scripts = append(port.Scripts, model.Script{Name: name, Output: output})
-					}
-				})
-			}
-		})
+	// The scripts run side by side and are reported in the order they were asked for
+	outputs := make([]string, len(s.config.Scripts))
+	var group sync.WaitGroup
+	for i, name := range s.config.Scripts {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			withSocket(func() {
+				subject := scripts.Target{IP: ip, Hostname: hostname, Port: *port, Timeout: timeout}
+				outputs[i] = scripts.Run(ctx, name, subject)
+			})
+		}()
+	}
+	group.Wait()
+	for i, output := range outputs {
+		if output != "" {
+			port.Scripts = append(port.Scripts, model.Script{Name: s.config.Scripts[i], Output: output})
+		}
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -432,5 +433,48 @@ func TestDelayedRefusalsDoNotChangeTheEstimate(t *testing.T) {
 		if learned := estimate.Timeout() != s.profile.InitialTimeout; learned == delayed {
 			t.Fatalf("delayed=%v but the estimate learned from the refusal: %v", delayed, learned)
 		}
+	}
+}
+
+func TestVersionDetectionStartsBeforeTheScanEnds(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	open := listener.Addr().(*net.TCPAddr).Port
+	slow := open + 1 // answered only after 800 ms
+
+	start := time.Now()
+	var mu sync.Mutex
+	var accepted []time.Duration // the scan's own connection, then the version probe
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			accepted = append(accepted, time.Since(start))
+			mu.Unlock()
+			conn.Close()
+		}
+	}()
+
+	s := newScanner(t, Config{SkipDiscovery: true, ServiceVersion: true})
+	real := s.dial
+	s.dial = func(ctx context.Context, network, address string, timeout time.Duration) (net.Conn, error) {
+		if strings.HasSuffix(address, ":"+strconv.Itoa(slow)) {
+			time.Sleep(800 * time.Millisecond)
+			return nil, syscall.ECONNREFUSED
+		}
+		return real(ctx, network, address, timeout)
+	}
+	run(t, s, []int{open, slow}, nil)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(accepted) < 2 || accepted[1] > 400*time.Millisecond {
+		t.Fatalf("the version probe came at %v, after the slow port was done", accepted)
 	}
 }

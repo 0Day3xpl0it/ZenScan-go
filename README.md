@@ -11,17 +11,27 @@ tests keep them in step.
 
 ## Install
 
-With Go 1.27 or later:
+With Go 1.27 or later, this downloads, builds and installs the latest release:
 
     go install github.com/0Day3xpl0it/ZenScan-go/cmd/zenscan-go@latest
 
-This puts `zenscan-go` in your Go bin folder (`go env GOPATH`, then `bin`). For the smallest
-program, add `-trimpath -ldflags="-s -w"` after `go install`; the release builds are made that way.
+`zenscan-go` goes into your Go bin folder (`go env GOPATH`, then `bin`); add that folder to your
+`PATH` to run it from anywhere. Run the same command again to update. For the smallest program, add
+`-trimpath -ldflags="-s -w"` after `go install`; the release builds are made that way.
+
+Without Go, download the program for your system from the
+[Releases page](https://github.com/0Day3xpl0it/ZenScan-go/releases): Windows, Linux and macOS, each for
+Intel (`amd64`) and ARM (`arm64`). Check the download against `SHA256SUMS` from the same page:
+
+    sha256sum -c SHA256SUMS --ignore-missing        # Linux
+    shasum -a 256 -c SHA256SUMS --ignore-missing    # macOS
+    Get-FileHash .\zenscan-go-windows-amd64.exe     # Windows PowerShell; compare with SHA256SUMS
 
 ## Releases
 
-Pushing a version tag builds programs for Windows, Linux and macOS (Intel and ARM) with SHA-256
-checksums and attaches them to a GitHub release. `./build.sh` builds the same files locally.
+Pushing a version tag such as `v1.1.0` runs the tests, builds the programs with SHA-256 checksums and
+attaches them to a GitHub release. `./build.sh` builds the same files locally. The tag has to match the
+version the program prints (`zenscan-go --version`), which is the version of the Python ZenScan it matches.
 
 ## Usage
 
